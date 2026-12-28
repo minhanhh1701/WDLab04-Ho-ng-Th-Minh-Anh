@@ -3,7 +3,6 @@
    WDLab04 – Requirement, Phần 2: ứng dụng quản lý công thức nấu ăn
    Kiến trúc giống ReadNest: TRẠNG THÁI → RENDER → SỰ KIỆN → DỮ LIỆU NGOÀI
    Chỉ dùng JavaScript thuần (Vanilla JS).
-   GIAI ĐOẠN 1: tải dữ liệu, render, thống kê, tìm kiếm, lọc, sắp xếp.
    ========================================================= */
 
 /* ---------- 1. Hằng số và trạng thái ứng dụng ---------- */
@@ -287,6 +286,182 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/* ---------- 13. Một listener cho mọi nút trên mọi card (event delegation) ---------- */
+grid.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+
+  const card = button.closest(".recipe-card");
+  const id = Number(card.dataset.id);             // dataset luôn là chuỗi → đổi sang number
+  const recipe = recipes.find((r) => r.id === id);
+  if (!recipe) return;
+
+  const action = button.dataset.action;
+  if (action === "favorite") toggleFavorite(recipe);
+  else if (action === "detail") openDetail(recipe);
+  else if (action === "edit") startEdit(recipe);
+  else if (action === "delete") deleteRecipe(recipe);
+});
+
+/* ---------- 14. FR07 + FR11 · Yêu thích và xóa ---------- */
+function toggleFavorite(recipe) {
+  recipe.favorite = !recipe.favorite;             // đảo giá trị boolean
+  refresh();                                      // thống kê "Món yêu thích" cập nhật ngay
+  toast(recipe.favorite ? `♥ Đã thêm “${recipe.name}” vào yêu thích` : `Đã bỏ yêu thích “${recipe.name}”`);
+}
+
+function deleteRecipe(recipe) {
+  if (!confirm(`Xóa công thức “${recipe.name}”?`)) return;
+  recipes = recipes.filter((r) => r.id !== recipe.id);
+  if (Number(form.elements.id.value) === recipe.id) form.reset(); // đang sửa đúng món bị xóa
+  refresh();
+  toast(`Đã xóa “${recipe.name}”`);
+}
+
+/* ---------- 15. FR08 · Hộp thoại chi tiết với <dialog> ---------- */
+function openDetail(recipe) {
+  const items = recipe.ingredients.map((item) => `<li>${escapeHTML(item)}</li>`).join("");
+  dialogBody.innerHTML = `
+    ${createCardTop(recipe)}
+    <div class="modal-content">
+      <h2>${recipe.favorite ? "♥ " : ""}${escapeHTML(recipe.name)}</h2>
+      <dl>
+        <dt>Loại món</dt><dd>${escapeHTML(recipe.category)}</dd>
+        <dt>Ẩm thực</dt><dd>${escapeHTML(recipe.cuisine)}</dd>
+        <dt>Thời gian</dt><dd>${formatTime(recipe.time)}</dd>
+        <dt>Độ khó</dt><dd>${escapeHTML(recipe.difficulty)}</dd>
+        <dt>Khẩu phần</dt><dd>${recipe.servings} người</dd>
+      </dl>
+      <h3>Nguyên liệu (${recipe.ingredients.length})</h3>
+      <ul>${items}</ul>
+      <p class="muted">${escapeHTML(recipe.note || "Chưa có ghi chú.")}</p>
+    </div>`;
+  dialog.showModal();                             // Esc tự đóng; có nền mờ ::backdrop
+}
+
+dialog.addEventListener("click", (event) => {
+  if (event.target === dialog) dialog.close();    // bấm ra vùng nền để đóng
+});
+
+/* ---------- 16. FR09 · Thanh trượt khẩu phần hiển thị số ---------- */
+servingsInput.addEventListener("input", () => {
+  servingsOutput.textContent = servingsInput.value;
+});
+
+/* ---------- 17. FR10 · Kiểm tra dữ liệu, trả về object lỗi ---------- */
+function validate(data) {
+  const errors = {};
+  if (data.name.length < 2) errors.name = "Tên món cần ít nhất 2 ký tự.";
+  if (data.category === "") errors.category = "Hãy chọn loại món.";
+  if (data.cuisine === "") errors.cuisine = "Hãy chọn ẩm thực.";
+  if (!Number.isInteger(data.time) || data.time < 1 || data.time > 1440) {
+    errors.time = "Thời gian là số nguyên từ 1 đến 1440 phút.";
+  }
+  if (data.difficulty === "") errors.difficulty = "Hãy chọn độ khó.";
+  if (data.ingredients.length === 0) errors.ingredients = "Nhập ít nhất 1 nguyên liệu (mỗi dòng một nguyên liệu).";
+  return errors;
+}
+
+function showErrors(errors) {
+  form.querySelectorAll(".error").forEach((el) => {
+    const field = el.dataset.errorFor;
+    el.textContent = errors[field] || "";
+    form.elements[field].classList.toggle("invalid", Boolean(errors[field]));
+  });
+}
+
+// Người dùng sửa ô đang báo lỗi → lỗi của riêng ô đó tự mất (input cho ô gõ, change cho select)
+function clearFieldError(event) {
+  const field = event.target.name;
+  const errorEl = form.querySelector(`[data-error-for="${field}"]`);
+  if (errorEl) {
+    errorEl.textContent = "";
+    event.target.classList.remove("invalid");
+  }
+}
+form.addEventListener("input", clearFieldError);
+form.addEventListener("change", clearFieldError);
+
+// Đọc form bằng FormData rồi chuyển đúng kiểu dữ liệu (FormData luôn trả về chuỗi)
+function readForm() {
+  const fd = new FormData(form);
+  return {
+    name: fd.get("name").trim(),
+    category: fd.get("category"),
+    cuisine: fd.get("cuisine"),
+    time: fd.get("time") === "" ? NaN : Number(fd.get("time")),
+    difficulty: fd.get("difficulty"),
+    servings: Number(fd.get("servings")),
+    favorite: fd.get("favorite") === "on",       // checkbox không tick → null
+    ingredients: fd.get("ingredients")
+      .split("\n")                               // mỗi dòng một nguyên liệu
+      .map((line) => line.trim())
+      .filter(Boolean),                          // bỏ dòng trống ("" là falsy)
+    note: fd.get("note").trim(),
+  };
+}
+
+/* ---------- 18. FR09 + FR11 · Submit: thêm mới hoặc cập nhật ---------- */
+form.addEventListener("submit", (event) => {
+  event.preventDefault();                         // chặn trình duyệt tải lại trang
+
+  const data = readForm();
+  const errors = validate(data);
+  showErrors(errors);
+  if (Object.keys(errors).length > 0) {
+    form.querySelector(".invalid").focus();       // đưa con trỏ tới ô lỗi đầu tiên
+    toast("Vui lòng sửa các ô đang báo lỗi");
+    return;
+  }
+
+  const editingId = Number(form.elements.id.value); // ô ẩn rỗng → 0 (falsy) = thêm mới
+  if (editingId) {
+    const recipe = recipes.find((r) => r.id === editingId);
+    Object.assign(recipe, data);                  // ghi đè các trường đã sửa, giữ id/image/source
+    toast(`Đã cập nhật “${recipe.name}”`);
+  } else {
+    const newRecipe = { id: Date.now(), ...data };
+    recipes.push(newRecipe);
+    toast(`Đã thêm “${newRecipe.name}”`);
+  }
+
+  form.reset();                                   // kích hoạt sự kiện reset → về chế độ thêm
+  refresh();
+  document.querySelector("#recipes").scrollIntoView();
+});
+
+function startEdit(recipe) {
+  form.elements.id.value = recipe.id;
+  form.elements.name.value = recipe.name;
+  form.elements.category.value = recipe.category;
+  form.elements.cuisine.value = recipe.cuisine;
+  form.elements.time.value = recipe.time;
+  form.elements.difficulty.value = recipe.difficulty;
+  form.elements.servings.value = recipe.servings;
+  form.elements.favorite.checked = recipe.favorite;
+  form.elements.ingredients.value = recipe.ingredients.join("\n");
+  form.elements.note.value = recipe.note || "";
+  servingsOutput.textContent = recipe.servings;
+
+  formTitle.textContent = `Sửa công thức: ${recipe.name}`;
+  submitBtn.textContent = "✓ Lưu thay đổi";
+  showErrors({});
+  document.querySelector("#form-section").scrollIntoView();
+  form.elements.name.focus();
+}
+
+// Nút "Làm mới form" (type=reset) → quay về chế độ thêm mới
+form.addEventListener("reset", () => {
+  // sự kiện reset chạy TRƯỚC khi trình duyệt xóa giá trị → chờ một nhịp
+  setTimeout(() => {
+    form.elements.id.value = "";
+    formTitle.textContent = "Thêm công thức mới";
+    submitBtn.textContent = "＋ Thêm công thức";
+    servingsOutput.textContent = servingsInput.value;
+    showErrors({});
+  });
+});
+
 /* ---------- 19. Thông báo toast tự ẩn ---------- */
 let toastTimer;
 function toast(message) {
@@ -295,6 +470,123 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (toastBox.hidden = true), 2600);
 }
+
+/* ---------- 20. FR12 · Public API TheMealDB ---------- */
+// Quy đổi quốc gia (strArea) của API về 4 nhóm ẩm thực của ứng dụng
+function mapCuisine(area) {
+  const asia = ["Chinese", "Japanese", "Thai", "Indian", "Malaysian", "Filipino", "Vietnamese", "Korean", "Turkish", "Saudi Arabian", "Syrian"];
+  const europe = ["British", "French", "Italian", "Spanish", "Greek", "Irish", "Dutch", "Polish", "Portuguese", "Croatian", "Russian", "Ukrainian", "Norwegian", "Slovakian"];
+  if (area === "Vietnamese") return "Việt Nam";
+  if (asia.includes(area)) return "Châu Á";
+  if (europe.includes(area)) return "Châu Âu";
+  return "Khác";
+}
+
+function mapCategory(category) {
+  if (category === "Dessert") return "Tráng miệng";
+  if (category === "Side" || category === "Starter") return "Món phụ";
+  return "Món chính";
+}
+
+// Chuyển một object "meal" của API về đúng cấu trúc công thức của RecipeBox (mục 2.1)
+function mealToRecipe(meal) {
+  const ingredients = Array.from({ length: 20 }, (_, i) => meal[`strIngredient${i + 1}`])
+    .filter((item) => item && item.trim())
+    .map((item) => item.trim());
+  return {
+    id: Date.now(),
+    name: meal.strMeal,
+    category: mapCategory(meal.strCategory),
+    cuisine: mapCuisine(meal.strArea),
+    time: 45,                                     // API không có thời gian nấu → giá trị mặc định
+    difficulty: "Vừa",
+    servings: 4,
+    favorite: false,
+    ingredients: ingredients.length > 0 ? ingredients : ["(chưa rõ)"],
+    note: `Thêm từ TheMealDB (${meal.strArea || "không rõ quốc gia"}). Hãy sửa lại thời gian nấu cho đúng.`,
+    image: meal.strMealThumb || "",
+    source: "TheMealDB",
+    apiId: meal.idMeal,
+  };
+}
+
+function showApiState(type, message) {
+  apiState.hidden = false;
+  apiState.className = `state ${type}`;
+  apiState.innerHTML = type === "loading"
+    ? `<div class="spinner"></div><p>${escapeHTML(message)}</p>`
+    : `<p>${type === "error" ? "⚠ " : ""}${escapeHTML(message)}</p>`;
+}
+
+function renderApiResults() {
+  apiList.innerHTML = apiResults.map((meal, index) => {
+    const count = Array.from({ length: 20 }, (_, i) => meal[`strIngredient${i + 1}`])
+      .filter((item) => item && item.trim()).length;
+    const added = recipes.some((r) => r.apiId === meal.idMeal);
+    return `
+      <li>
+        <img src="${escapeHTML(meal.strMealThumb)}/preview" alt="${escapeHTML(meal.strMeal)}" loading="lazy">
+        <div class="info">
+          <strong>${escapeHTML(meal.strMeal)}</strong>
+          <span>${escapeHTML(meal.strArea || "Không rõ")} · ${count} nguyên liệu</span>
+        </div>
+        <button class="btn btn-ghost btn-small" type="button" data-index="${index}" ${added ? "disabled" : ""}>
+          ${added ? "✓ Đã có" : "＋ Thêm"}
+        </button>
+      </li>`;
+  }).join("");
+}
+
+apiForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const keyword = apiInput.value.trim();
+  if (keyword === "") {
+    showApiState("error", "Hãy nhập tên món bằng tiếng Anh, ví dụ: chicken.");
+    apiInput.focus();
+    return;
+  }
+
+  apiList.innerHTML = "";
+  showApiState("loading", `Đang tìm “${keyword}” trên TheMealDB…`);
+  try {
+    const res = await fetch(API_URL + encodeURIComponent(keyword)); // mã hóa dấu cách, & …
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();                // { meals: [...] } hoặc { meals: null }
+
+    if (!data.meals) {
+      apiResults = [];
+      showApiState("empty", `Không tìm thấy món nào cho “${keyword}”. Thử từ khóa tiếng Anh khác nhé.`);
+      return;
+    }
+    apiResults = data.meals.slice(0, API_LIMIT);
+    apiState.hidden = true;
+    renderApiResults();
+  } catch (error) {
+    apiResults = [];
+    const reason = navigator.onLine === false ? "máy đang mất mạng" : error.message;
+    showApiState("error", `Không gọi được TheMealDB (${reason}). Kiểm tra kết nối Internet rồi thử lại.`);
+  }
+});
+
+// Nút "Thêm" được tạo động → event delegation trên danh sách kết quả
+apiList.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-index]");
+  if (!button || button.disabled) return;
+  const meal = apiResults[Number(button.dataset.index)];
+  const recipe = mealToRecipe(meal);
+  recipes.push(recipe);
+  refresh();
+  renderApiResults();                             // nút đổi thành "✓ Đã có"
+  toast(`Đã thêm “${recipe.name}” từ TheMealDB`);
+});
+
+/* ---------- 21. FR11 · Khôi phục dữ liệu gốc ---------- */
+document.querySelector("#reset-data").addEventListener("click", () => {
+  if (!confirm("Xóa mọi thay đổi và tải lại dữ liệu gốc từ recipes.json?")) return;
+  localStorage.removeItem(STORAGE_KEY);
+  form.reset();
+  loadRecipes();
+});
 
 /* ---------- 22. Khởi động ứng dụng ---------- */
 if (loadFromStorage()) {
