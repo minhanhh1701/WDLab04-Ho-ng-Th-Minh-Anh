@@ -2,6 +2,8 @@
    ReadNest — app.js
    WDLab04: JavaScript, DOM, Events & API
    Mỗi khối được đánh số theo BƯỚC trong tài liệu Instruction.
+   Bản mở rộng (Requirement – Phần 1): các khối ghi "F1 … F9"
+   là phần thêm mới / sửa so với bản Instruction.
    ========================================================= */
 
 /* ---------- BƯỚC 05 · Hằng số và trạng thái ứng dụng ---------- */
@@ -18,6 +20,17 @@ const filters = {                                // object gom mọi điều ki�
   category: "all",
   sort: "newest",
 };
+
+/* ---------- MỞ RỘNG · Hằng số và trạng thái của các tính năng mới ---------- */
+const THEME_KEY = "readnest.theme";              // F1: khóa nhớ chế độ sáng/tối
+const SEARCH_DELAY = 300;                        // F4: chờ 300 ms sau lần gõ cuối
+const PAGE_SIZE = 8;                             // F6: 8 cuốn mỗi trang
+const UNDO_TIME = 5000;                          // F7: thời gian cho phép hoàn tác (ms)
+const PAGE_STEP = 10;                            // F2: nút +10 trang
+
+let currentPage = 1;                             // F6: trang đang xem
+let searchTimer;                                 // F4: id của setTimeout đang chờ
+let lastDeleted = null;                          // F7: { book, index } của cuốn vừa xóa
 
 /* ---------- BƯỚC 08 · Chọn phần tử DOM một lần, dùng nhiều lần ---------- */
 const grid = document.querySelector("#book-grid");
@@ -37,6 +50,10 @@ const descCount = document.querySelector("#desc-count");
 const dialog = document.querySelector("#book-dialog");
 const dialogBody = document.querySelector("#dialog-body");
 const toastBox = document.querySelector("#toast");
+const themeToggle = document.querySelector("#theme-toggle");      // F1
+const searchStatus = document.querySelector("#search-status");    // F4
+const pagination = document.querySelector("#pagination");         // F6
+const categoryChart = document.querySelector("#category-chart");  // F9
 
 /* ---------- BƯỚC 06 · Hàm tiện ích: toán tử, điều kiện, chuỗi ---------- */
 // Chống chèn HTML: mọi dữ liệu người dùng nhập đều đi qua hàm này trước khi vào innerHTML
@@ -85,6 +102,8 @@ function createBookCard(book) {
           <span class="stars" title="${book.rating}/5">${renderStars(book.rating)}</span>
         </div>
         <div class="progress" title="Tiến độ ${progress}%"><span style="width:${progress}%"></span></div>
+        <span class="pages-text">${book.pagesRead}/${book.pages} trang (${progress}%)</span>
+        ${book.status === "reading" ? createProgressControls(book) : ""}
       </div>
       <div class="card-actions">
         <button type="button" data-action="detail">Chi tiết</button>
@@ -93,6 +112,17 @@ function createBookCard(book) {
         <button type="button" data-action="delete">Xóa</button>
       </div>
     </article>`;
+}
+
+/* ---------- F2 · Ô cập nhật tiến độ chỉ hiện trên card "Đang đọc" ---------- */
+function createProgressControls(book) {
+  return `
+        <div class="progress-update">
+          <button type="button" data-action="add-pages">+${PAGE_STEP} trang</button>
+          <input class="pages-input" type="number" min="0" max="${book.pages}" value="${book.pagesRead}"
+                 aria-label="Số trang đã đọc của ${escapeHTML(book.title)}">
+          <span class="pages-text">/ ${book.pages}</span>
+        </div>`;
 }
 
 /* ---------- BƯỚC 10 + 18 · Lọc, sắp xếp rồi render danh sách ---------- */
@@ -131,11 +161,39 @@ function renderBooks() {
 
   if (visible.length === 0) {
     grid.innerHTML = "";
+    renderPagination(0);                        // F6: không có trang nào → ẩn thanh phân trang
     showState("empty", "Không có cuốn sách nào khớp điều kiện lọc. Thử từ khóa khác nhé!");
     return;
   }
   hideState();
-  grid.innerHTML = visible.map(createBookCard).join("");
+
+  // F6: chỉ render 8 cuốn của trang hiện tại
+  const totalPages = Math.ceil(visible.length / PAGE_SIZE);
+  currentPage = Math.min(Math.max(currentPage, 1), totalPages); // xóa sách ở trang cuối → lùi về trang hợp lệ
+  const start = (currentPage - 1) * PAGE_SIZE;
+  const pageItems = visible.slice(start, start + PAGE_SIZE);
+  grid.innerHTML = pageItems.map(createBookCard).join("");
+  renderPagination(totalPages);
+}
+
+/* ---------- F6 · Thanh phân trang: Trước / Trang x/y / Sau ---------- */
+function renderPagination(totalPages) {
+  if (totalPages <= 1) {
+    pagination.hidden = true;
+    pagination.innerHTML = "";
+    return;
+  }
+  pagination.hidden = false;
+  pagination.innerHTML = `
+    <button class="btn btn-ghost btn-small" type="button" data-page="prev" ${currentPage === 1 ? "disabled" : ""}>‹ Trước</button>
+    <span class="page-info">Trang <strong>${currentPage}</strong> / ${totalPages}</span>
+    <button class="btn btn-ghost btn-small" type="button" data-page="next" ${currentPage === totalPages ? "disabled" : ""}>Sau ›</button>`;
+}
+
+// Đổi bộ lọc / từ khóa / cách sắp xếp → luôn quay về trang 1
+function applyFilters() {
+  currentPage = 1;
+  renderBooks();
 }
 
 /* ---------- BƯỚC 11 · Thống kê bằng reduce và cập nhật textContent ---------- */
@@ -168,7 +226,28 @@ function refresh() {
   saveBooks();
   renderCategoryOptions();
   renderStats();
+  renderChart();                              // F9: biểu đồ tự cập nhật khi dữ liệu đổi
   renderBooks();
+}
+
+/* ---------- F9 · Biểu đồ thanh ngang: reduce thành object { thể loại: số sách } ---------- */
+function renderChart() {
+  const counts = books.reduce((acc, book) => {
+    acc[book.category] = (acc[book.category] || 0) + 1;
+    return acc;
+  }, {});
+  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  if (entries.length === 0) {
+    categoryChart.innerHTML = `<p class="hint">Chưa có sách nào để vẽ biểu đồ.</p>`;
+    return;
+  }
+  const max = entries[0][1];                   // thể loại nhiều sách nhất = thanh dài 100%
+  categoryChart.innerHTML = entries.map(([category, count]) => `
+    <div class="chart-row">
+      <span>${escapeHTML(category)}</span>
+      <div class="chart-track"><div class="chart-bar" style="width:${(count / max) * 100}%"></div></div>
+      <span class="chart-count">${count}</span>
+    </div>`).join("");
 }
 
 /* ---------- BƯỚC 12 · Hiển thị trạng thái: đang tải / lỗi / rỗng ---------- */
@@ -224,11 +303,38 @@ function loadFromStorage() {
   }
 }
 
-/* ---------- BƯỚC 15 · Sự kiện input: tìm kiếm ngay khi gõ ---------- */
+/* ---------- BƯỚC 15 + F4 · Sự kiện input: tìm kiếm có debounce 300 ms ---------- */
 searchInput.addEventListener("input", (event) => {
   filters.keyword = event.target.value;
-  renderBooks();
+  clearTimeout(searchTimer);                  // còn gõ tiếp → hủy lần lọc đang chờ
+  searchStatus.hidden = false;                // hiện "Đang tìm…"
+  searchTimer = setTimeout(() => {
+    searchStatus.hidden = true;
+    applyFilters();                           // chỉ lọc khi đã ngừng gõ 300 ms
+  }, SEARCH_DELAY);
 });
+
+/* ---------- F3 · Phím tắt: "/" để tìm kiếm, Esc để xóa từ khóa ---------- */
+document.addEventListener("keydown", (event) => {
+  const tag = document.activeElement.tagName;
+  const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+  if (event.key === "/" && !isTyping && !dialog.open) {
+    event.preventDefault();                   // không gõ ký tự "/" vào trang
+    searchInput.focus();
+  } else if (event.key === "Escape" && document.activeElement === searchInput) {
+    event.preventDefault();
+    clearSearch();
+  }
+});
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  searchStatus.hidden = true;
+  searchInput.value = "";
+  filters.keyword = "";
+  applyFilters();
+}
 
 /* ---------- BƯỚC 16 · Sự kiện click trên nhóm nút lọc (event delegation) ---------- */
 statusFilter.addEventListener("click", (event) => {
@@ -238,18 +344,18 @@ statusFilter.addEventListener("click", (event) => {
   statusFilter.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
   chip.classList.add("active");
   filters.status = chip.dataset.status;       // đọc data-status
-  renderBooks();
+  applyFilters();                            // F6: về trang 1
 });
 
 /* ---------- BƯỚC 17 · Sự kiện change trên select ---------- */
 categoryFilter.addEventListener("change", () => {
   filters.category = categoryFilter.value;
-  renderBooks();
+  applyFilters();                            // F6: về trang 1
 });
 
 sortSelect.addEventListener("change", () => {
   filters.sort = sortSelect.value;
-  renderBooks();
+  applyFilters();                            // F6: về trang 1
 });
 
 /* ---------- BƯỚC 19 · Một listener cho mọi nút trong mọi card ---------- */
@@ -267,6 +373,24 @@ grid.addEventListener("click", (event) => {
   else if (action === "status") cycleStatus(book);
   else if (action === "edit") startEdit(book);
   else if (action === "delete") deleteBook(book);
+  else if (action === "add-pages") updatePagesRead(book, book.pagesRead + PAGE_STEP); // F2
+});
+
+/* ---------- F2 · Sự kiện change trên ô số trang (event delegation) ---------- */
+grid.addEventListener("change", (event) => {
+  if (!event.target.matches(".pages-input")) return;
+  const id = Number(event.target.closest(".book-card").dataset.id);
+  const book = books.find((b) => b.id === id);
+  if (book) updatePagesRead(book, Number(event.target.value));
+});
+
+/* ---------- F6 · Bấm Trước / Sau (event delegation trên thanh phân trang) ---------- */
+pagination.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-page]");
+  if (!button || button.disabled) return;
+  currentPage += button.dataset.page === "next" ? 1 : -1;
+  renderBooks();
+  document.querySelector("#shelf").scrollIntoView();
 });
 
 /* ---------- BƯỚC 20 · Cập nhật và xóa phần tử trong mảng ---------- */
@@ -279,12 +403,35 @@ function cycleStatus(book) {
   toast(`“${book.title}” → ${STATUS_LABELS[next]}`);
 }
 
+/* ---------- F2 · Cập nhật số trang đã đọc; đọc đủ trang thì tự chuyển "Đã đọc" ---------- */
+function updatePagesRead(book, value) {
+  if (!Number.isFinite(value)) value = 0;
+  book.pagesRead = Math.min(book.pages, Math.max(0, Math.round(value))); // kẹp trong [0, pages]
+  if (book.pagesRead === book.pages) {
+    book.status = "done";
+    toast(`🎉 Đã đọc xong “${book.title}”!`);
+  }
+  refresh();
+}
+
+/* ---------- BƯỚC 20 + F7 · Xóa có nút Hoàn tác trong 5 giây ---------- */
 function deleteBook(book) {
   const ok = confirm(`Xóa “${book.title}” khỏi tủ sách?`);
   if (!ok) return;
-  books = books.filter((b) => b.id !== book.id);
+  const index = books.findIndex((b) => b.id === book.id);
+  lastDeleted = { book: { ...book }, index };   // giữ bản sao + vị trí cũ
+  books.splice(index, 1);
   refresh();
-  toast("Đã xóa 1 cuốn sách");
+  toast(`Đã xóa “${book.title}”`, { actionLabel: "Hoàn tác", duration: UNDO_TIME });
+}
+
+function undoDelete() {
+  if (!lastDeleted) return;
+  books.splice(lastDeleted.index, 0, lastDeleted.book); // trả về đúng vị trí cũ
+  const title = lastDeleted.book.title;
+  lastDeleted = null;
+  refresh();
+  toast(`Đã khôi phục “${title}”`);
 }
 
 /* ---------- BƯỚC 21 · Hộp thoại chi tiết với <dialog> ---------- */
@@ -436,12 +583,35 @@ form.addEventListener("reset", () => {
 
 /* ---------- BƯỚC 27 · Thông báo toast tự ẩn ---------- */
 let toastTimer;
-function toast(message) {
-  toastBox.textContent = message;
+// F7: toast có thể kèm một nút (VD "Hoàn tác"); options = { actionLabel, duration }
+function toast(message, options = {}) {
+  const { actionLabel = "", duration = 2500 } = options;
+  toastBox.innerHTML = `<span>${escapeHTML(message)}</span>` +
+    (actionLabel ? `<button class="toast-action" type="button" data-toast-action>${escapeHTML(actionLabel)}</button>` : "");
   toastBox.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (toastBox.hidden = true), 2500);
+  toastTimer = setTimeout(() => {
+    toastBox.hidden = true;
+    if (actionLabel) lastDeleted = null;      // hết 5 giây → không hoàn tác được nữa
+  }, duration);
 }
+
+toastBox.addEventListener("click", (event) => {
+  if (event.target.closest("[data-toast-action]")) undoDelete();
+});
+
+/* ---------- F1 · Chế độ tối: toggle class trên body + nhớ bằng localStorage ---------- */
+function applyTheme(isDark) {
+  document.body.classList.toggle("dark", isDark);
+  themeToggle.textContent = isDark ? "☀ Chế độ sáng" : "🌙 Chế độ tối";
+  themeToggle.setAttribute("aria-pressed", String(isDark));
+}
+
+themeToggle.addEventListener("click", () => {
+  const isDark = !document.body.classList.contains("dark");
+  applyTheme(isDark);
+  localStorage.setItem(THEME_KEY, isDark ? "dark" : "light");
+});
 
 /* ---------- BƯỚC 28 + 29 · Gọi Public API: Open Library ---------- */
 const exploreForm = document.querySelector("#explore-form");
@@ -529,6 +699,7 @@ document.querySelector("#reset-data").addEventListener("click", () => {
 });
 
 /* ---------- BƯỚC 14 · Khởi động ứng dụng ---------- */
+applyTheme(localStorage.getItem(THEME_KEY) === "dark");   // F1: đọc lựa chọn đã lưu
 if (loadFromStorage()) {
   refresh();
 } else {
